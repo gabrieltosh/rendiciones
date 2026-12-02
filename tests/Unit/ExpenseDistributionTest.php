@@ -208,4 +208,47 @@ class ExpenseDistributionTest extends TestCase
         $this->assertSame('A', $journal[4]['CostingCode']);
         $this->assertEquals(1000.0, array_sum(array_column($journal, 'Debit')));
     }
+
+    public function test_el_asiento_reparte_el_gasto_entre_cuentas_con_los_centros_de_costo_del_documento(): void
+    {
+        $document_line = (object) [
+            'account' => '611',
+            'concept' => 'Material de escritorio',
+            'amount' => 1000,
+            'excento' => 0, 'rate' => 0, 'ice' => 0, 'discount' => 0, 'gift_card' => 0,
+            'date' => '2026-11-07',
+            'document_number' => '1',
+            'authorization_number' => null, 'cuf' => null, 'control_code' => null,
+            'business_name' => null, 'nit' => null,
+            'project_code' => 'PRJ1',
+            'distribution_rule_one' => 'A',
+            'distribution_rule_second' => 'X',
+            'distribution_rule_three' => null,
+            'distribution_rule_four' => null,
+            'distribution_rule_five' => null,
+            'field' => [],
+            'document' => (object) [
+                'tasas' => 0, 'ice' => 0, 'type_document_sap' => null,
+                'detail' => [(object) [
+                    'type_calculation' => 'Grossing Down', 'percentage' => 13,
+                    'account' => '1130601', 'exento' => 0, 'calculation' => false,
+                ]],
+            ],
+            // Lo que genera sync() con solo reparto entre cuentas: cada línea lleva los centros de costo del documento
+            'lines' => [
+                $this->line('0:611', 60, '611', ['A', 'X']),
+                $this->line('0:612||LIBRERIA', 40, '612', ['A', 'X']),
+            ],
+        ];
+
+        $journal = (new JournalVoucherPayloadBuilder(collect()))->formatLine($document_line);
+
+        $this->assertCount(3, $journal);
+        $this->assertSame(['611', '612', '1130601'], array_column($journal, 'AccountCode'));
+        $this->assertEquals([522.0, 348.0, 130.0], array_column($journal, 'Debit'));
+        $this->assertSame(['A', 'A', 'A'], array_column($journal, 'CostingCode'));
+        $this->assertSame(['X', 'X', 'X'], array_column($journal, 'CostingCode2'));
+        $this->assertSame(['PRJ1', 'PRJ1', 'PRJ1'], array_column($journal, 'ProjectCode'));
+        $this->assertEquals(1000.0, array_sum(array_column($journal, 'Debit')));
+    }
 }
