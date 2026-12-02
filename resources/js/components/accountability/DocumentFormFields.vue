@@ -3,16 +3,65 @@
     <q-card data-tour="expense-general" class="q-pa-lg card-form q-mb-md">
         <div class="text-subtitle1 text-weight-medium q-mb-md">Información general</div>
         <div class="row q-col-gutter-md">
-            <div data-tour="field-expense-account" class="col-xs-12 col-sm-6">
-                <FormField label="Tipo de gasto (cuenta)" required :error="errors.account"
-                    hint="Elija en qué se gastó: pasajes, alimentación, hospedaje…">
-                    <q-select class="input-theme" dense outlined :options="accountOptions" v-model="form.account"
-                        option-value="key" option-label="label" emit-value map-options use-input input-debounce="0"
-                        clearable aria-label="Tipo de gasto (cuenta)" @filter="HandleFilterAccounts">
+            <div data-tour="field-expense-account" :class="accountSplitActive ? 'col-12' : 'col-xs-12 col-sm-6'">
+                <FormField label="Tipo de gasto (cuenta)" required :error="errors.account || errors.account_splits"
+                    :hint="accountSplitActive
+                        ? 'El gasto se reparte entre estas cuentas; los porcentajes deben sumar 100 %.'
+                        : 'Elija en qué se gastó: pasajes, alimentación, hospedaje…'">
+                    <q-select v-if="!accountSplitActive" class="input-theme" dense outlined :options="accountOptions"
+                        v-model="form.account" option-value="key" option-label="label" emit-value map-options
+                        use-input input-debounce="0" clearable aria-label="Tipo de gasto (cuenta)"
+                        @filter="HandleFilterAccounts">
                         <template v-slot:no-option>
                             <q-item><q-item-section class="text-grey">Sin resultados</q-item-section></q-item>
                         </template>
+                        <template v-if="canSplitAccount" v-slot:after>
+                            <q-btn data-tour="account-split" round dense flat color="primary" icon="add_circle"
+                                aria-label="Repartir el gasto entre varias cuentas" @click="HandleStartAccountSplit">
+                                <q-tooltip>Repartir el gasto entre varias cuentas por porcentaje</q-tooltip>
+                            </q-btn>
+                        </template>
                     </q-select>
+
+                    <template v-else>
+                        <div v-for="(row, i) in form.account_splits" :key="i"
+                            class="row q-col-gutter-sm items-start no-wrap q-mb-xs">
+                            <div class="col" style="min-width: 0;">
+                                <q-select v-model="row.account" class="input-theme" dense outlined
+                                    :options="accountOptions" option-value="key" option-label="label" emit-value
+                                    map-options use-input input-debounce="0"
+                                    :aria-label="`Tipo de gasto, cuenta ${i + 1}`"
+                                    :error="!!errors[`account_splits.${i}.account`]" hide-bottom-space
+                                    @filter="HandleFilterAccounts">
+                                    <template v-slot:no-option>
+                                        <q-item><q-item-section class="text-grey">Sin resultados</q-item-section></q-item>
+                                    </template>
+                                </q-select>
+                            </div>
+                            <div style="width: 120px;">
+                                <q-input v-model.number="row.percentage" class="input-theme tabular" dense outlined
+                                    type="number" min="0" max="100" step="0.01" suffix="%"
+                                    :aria-label="`Porcentaje de la cuenta ${i + 1}`"
+                                    :error="!!errors[`account_splits.${i}.percentage`]" hide-bottom-space />
+                            </div>
+                            <div class="col-auto">
+                                <q-btn flat round dense icon="remove_circle_outline" color="negative"
+                                    :aria-label="`Quitar la cuenta ${i + 1} del reparto`"
+                                    @click="HandleRemoveAccountRow(i)" />
+                            </div>
+                        </div>
+                        <div class="row items-center q-gutter-x-sm">
+                            <q-btn flat dense no-caps size="12px" color="primary" icon="add" label="Agregar cuenta"
+                                @click="form.account_splits.push({ account: null, percentage: null })" />
+                            <q-btn flat dense no-caps size="12px" color="grey-7" icon="close"
+                                label="Usar una sola cuenta" @click="HandleStopAccountSplit" />
+                            <q-space />
+                            <span class="text-caption" :class="accountSplitOk ? 'text-positive' : 'text-negative'"
+                                style="font-variant-numeric: tabular-nums">
+                                Suma: {{ formatPercentage(accountSplitSum) }} %
+                            </span>
+                        </div>
+                    </template>
                 </FormField>
             </div>
             <div data-tour="field-expense-date" class="col-xs-12 col-sm-6">
@@ -282,6 +331,52 @@ function HandleFilterAccounts(val, update) {
         const needle = val.toLowerCase();
         accountOptions.value = props.accounts.filter((a) => !needle || a.label.toLowerCase().includes(needle));
     });
+}
+
+// ── Reparto del gasto entre varias cuentas (botón + de Tipo de gasto) ────
+// form.account_splits = [{ account, percentage }]; form.account sigue a la primera
+// cuenta (se usa en las líneas de impuestos y en los listados).
+if (!Array.isArray(props.form.account_splits)) props.form.account_splits = [];
+
+const accountSplitActive = computed(() => props.form.account_splits.length > 0);
+// Los documentos con ítems no admiten reparto
+const canSplitAccount = computed(() => !props.document?.items_status);
+const accountSplitSum = computed(() =>
+    props.form.account_splits.reduce((total, row) => total + (Number(row.percentage) || 0), 0)
+);
+const accountSplitOk = computed(() => Math.abs(accountSplitSum.value - 100) <= 0.01);
+
+watch(
+    () => props.form.account_splits[0]?.account,
+    (account) => {
+        if (accountSplitActive.value) props.form.account = account ?? null;
+    }
+);
+
+watch(canSplitAccount, (can) => {
+    if (!can && accountSplitActive.value) HandleStopAccountSplit();
+});
+
+function formatPercentage(value) {
+    return Number(value.toFixed(4)).toLocaleString("es-BO", { maximumFractionDigits: 4 });
+}
+
+function HandleStartAccountSplit() {
+    props.form.account_splits = [
+        { account: props.form.account ?? null, percentage: 50 },
+        { account: null, percentage: 50 },
+    ];
+}
+
+function HandleRemoveAccountRow(i) {
+    props.form.account_splits.splice(i, 1);
+    // Con una sola cuenta ya no hay reparto: queda como la cuenta del documento
+    if (props.form.account_splits.length <= 1) HandleStopAccountSplit();
+}
+
+function HandleStopAccountSplit() {
+    props.form.account = props.form.account_splits[0]?.account ?? props.form.account ?? null;
+    props.form.account_splits = [];
 }
 
 function HandleFilterProjects(val, update) {

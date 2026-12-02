@@ -1157,7 +1157,7 @@ SQL;
                         'accountability_detail_id' => $request->id
                     ]);
                 }
-                ExpenseDistribution::sync($detail, $request->splits, $request->lines);
+                ExpenseDistribution::sync($detail, $request->splits, $request->lines, $request->account_splits);
                 ExpenseItems::sync($detail, $request->items, (bool) Document::find($request->document_id)?->items_status);
             });
         } catch (Throwable $e) {
@@ -1221,7 +1221,7 @@ SQL;
                         'accountability_detail_id' => $detail->id,
                     ]);
                 }
-                ExpenseDistribution::sync($detail, $request->splits, $request->lines);
+                ExpenseDistribution::sync($detail, $request->splits, $request->lines, $request->account_splits);
                 ExpenseItems::sync($detail, $request->items, (bool) Document::find($request->document_id)?->items_status);
                 return $detail->id;
             });
@@ -1286,6 +1286,7 @@ SQL;
         $data->unsetRelation('splits')->unsetRelation('lines');
         $data->splits = $split['splits'];
         $data->lines = $split['lines'];
+        $data->account_splits = $split['account_splits'];
 
         return Inertia::render(
             'authorization/Detail/EditDetail',

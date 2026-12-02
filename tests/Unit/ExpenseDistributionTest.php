@@ -93,6 +93,45 @@ class ExpenseDistributionTest extends TestCase
         $this->assertArrayNotHasKey('splits', ExpenseDistribution::errors([1 => $two, 2 => $two, 3 => $two, 4 => $two, 5 => $two]));
     }
 
+    public function test_reparte_entre_cuentas_y_combina_con_los_centros_de_costo(): void
+    {
+        $accounts = ExpenseDistribution::normalizeAccounts([
+            ['account' => '611||PAPELERIA', 'percentage' => '60'],
+            ['account' => '612', 'percentage' => 40],
+            ['account' => null, 'percentage' => 0],
+        ]);
+
+        $this->assertSame([['key' => '611||PAPELERIA', 'percentage' => 60.0], ['key' => '612', 'percentage' => 40.0]], $accounts);
+
+        $solo = ExpenseDistribution::combinations([], $accounts);
+        $this->assertSame(['0:611||PAPELERIA', '0:612'], array_column($solo, 'combination'));
+        $this->assertSame(['611||PAPELERIA', '612'], array_column($solo, 'account'));
+        $this->assertEquals([60.0, 40.0], array_column($solo, 'percentage'));
+
+        $combos = ExpenseDistribution::combinations([1 => $this->splits()[1]], $accounts);
+        $this->assertSame(['0:611||PAPELERIA|1:A', '0:611||PAPELERIA|1:B', '0:612|1:A', '0:612|1:B'], array_column($combos, 'combination'));
+        $this->assertEquals([30.0, 30.0, 20.0, 20.0], array_column($combos, 'percentage'));
+        $this->assertSame(4, ExpenseDistribution::lineCount([1 => $this->splits()[1]], $accounts));
+    }
+
+    public function test_una_sola_cuenta_no_es_reparto(): void
+    {
+        $this->assertSame([], ExpenseDistribution::normalizeAccounts([['account' => '611', 'percentage' => 100]]));
+        $this->assertSame(0, ExpenseDistribution::lineCount([], []));
+    }
+
+    public function test_el_reparto_entre_cuentas_debe_sumar_100_sin_repetir(): void
+    {
+        $ok = [['key' => '611', 'percentage' => 50.0], ['key' => '612', 'percentage' => 50.0]];
+        $this->assertSame([], ExpenseDistribution::errors([], $ok));
+
+        $errors = ExpenseDistribution::errors([], [['key' => '611', 'percentage' => 50.0], ['key' => '612', 'percentage' => 30.0]]);
+        $this->assertStringContainsString('suma 80 %', $errors['account_splits']);
+
+        $errors = ExpenseDistribution::errors([], [['key' => '611', 'percentage' => 50.0], ['key' => '611', 'percentage' => 50.0]]);
+        $this->assertStringContainsString('repetida', $errors['account_splits']);
+    }
+
     public function test_reparte_el_gasto_y_ajusta_el_redondeo_en_la_ultima_linea(): void
     {
         $detail = (object) ['lines' => [
@@ -167,6 +206,49 @@ class ExpenseDistributionTest extends TestCase
         $this->assertSame('1130601', $journal[4]['AccountCode']);
         $this->assertEquals(130.0, $journal[4]['Debit']);
         $this->assertSame('A', $journal[4]['CostingCode']);
+        $this->assertEquals(1000.0, array_sum(array_column($journal, 'Debit')));
+    }
+
+    public function test_el_asiento_reparte_el_gasto_entre_cuentas_con_los_centros_de_costo_del_documento(): void
+    {
+        $document_line = (object) [
+            'account' => '611',
+            'concept' => 'Material de escritorio',
+            'amount' => 1000,
+            'excento' => 0, 'rate' => 0, 'ice' => 0, 'discount' => 0, 'gift_card' => 0,
+            'date' => '2026-11-07',
+            'document_number' => '1',
+            'authorization_number' => null, 'cuf' => null, 'control_code' => null,
+            'business_name' => null, 'nit' => null,
+            'project_code' => 'PRJ1',
+            'distribution_rule_one' => 'A',
+            'distribution_rule_second' => 'X',
+            'distribution_rule_three' => null,
+            'distribution_rule_four' => null,
+            'distribution_rule_five' => null,
+            'field' => [],
+            'document' => (object) [
+                'tasas' => 0, 'ice' => 0, 'type_document_sap' => null,
+                'detail' => [(object) [
+                    'type_calculation' => 'Grossing Down', 'percentage' => 13,
+                    'account' => '1130601', 'exento' => 0, 'calculation' => false,
+                ]],
+            ],
+            // Lo que genera sync() con solo reparto entre cuentas: cada línea lleva los centros de costo del documento
+            'lines' => [
+                $this->line('0:611', 60, '611', ['A', 'X']),
+                $this->line('0:612||LIBRERIA', 40, '612', ['A', 'X']),
+            ],
+        ];
+
+        $journal = (new JournalVoucherPayloadBuilder(collect()))->formatLine($document_line);
+
+        $this->assertCount(3, $journal);
+        $this->assertSame(['611', '612', '1130601'], array_column($journal, 'AccountCode'));
+        $this->assertEquals([522.0, 348.0, 130.0], array_column($journal, 'Debit'));
+        $this->assertSame(['A', 'A', 'A'], array_column($journal, 'CostingCode'));
+        $this->assertSame(['X', 'X', 'X'], array_column($journal, 'CostingCode2'));
+        $this->assertSame(['PRJ1', 'PRJ1', 'PRJ1'], array_column($journal, 'ProjectCode'));
         $this->assertEquals(1000.0, array_sum(array_column($journal, 'Debit')));
     }
 }
