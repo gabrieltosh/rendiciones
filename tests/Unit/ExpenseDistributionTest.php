@@ -93,6 +93,45 @@ class ExpenseDistributionTest extends TestCase
         $this->assertArrayNotHasKey('splits', ExpenseDistribution::errors([1 => $two, 2 => $two, 3 => $two, 4 => $two, 5 => $two]));
     }
 
+    public function test_reparte_entre_cuentas_y_combina_con_los_centros_de_costo(): void
+    {
+        $accounts = ExpenseDistribution::normalizeAccounts([
+            ['account' => '611||PAPELERIA', 'percentage' => '60'],
+            ['account' => '612', 'percentage' => 40],
+            ['account' => null, 'percentage' => 0],
+        ]);
+
+        $this->assertSame([['key' => '611||PAPELERIA', 'percentage' => 60.0], ['key' => '612', 'percentage' => 40.0]], $accounts);
+
+        $solo = ExpenseDistribution::combinations([], $accounts);
+        $this->assertSame(['0:611||PAPELERIA', '0:612'], array_column($solo, 'combination'));
+        $this->assertSame(['611||PAPELERIA', '612'], array_column($solo, 'account'));
+        $this->assertEquals([60.0, 40.0], array_column($solo, 'percentage'));
+
+        $combos = ExpenseDistribution::combinations([1 => $this->splits()[1]], $accounts);
+        $this->assertSame(['0:611||PAPELERIA|1:A', '0:611||PAPELERIA|1:B', '0:612|1:A', '0:612|1:B'], array_column($combos, 'combination'));
+        $this->assertEquals([30.0, 30.0, 20.0, 20.0], array_column($combos, 'percentage'));
+        $this->assertSame(4, ExpenseDistribution::lineCount([1 => $this->splits()[1]], $accounts));
+    }
+
+    public function test_una_sola_cuenta_no_es_reparto(): void
+    {
+        $this->assertSame([], ExpenseDistribution::normalizeAccounts([['account' => '611', 'percentage' => 100]]));
+        $this->assertSame(0, ExpenseDistribution::lineCount([], []));
+    }
+
+    public function test_el_reparto_entre_cuentas_debe_sumar_100_sin_repetir(): void
+    {
+        $ok = [['key' => '611', 'percentage' => 50.0], ['key' => '612', 'percentage' => 50.0]];
+        $this->assertSame([], ExpenseDistribution::errors([], $ok));
+
+        $errors = ExpenseDistribution::errors([], [['key' => '611', 'percentage' => 50.0], ['key' => '612', 'percentage' => 30.0]]);
+        $this->assertStringContainsString('suma 80 %', $errors['account_splits']);
+
+        $errors = ExpenseDistribution::errors([], [['key' => '611', 'percentage' => 50.0], ['key' => '611', 'percentage' => 50.0]]);
+        $this->assertStringContainsString('repetida', $errors['account_splits']);
+    }
+
     public function test_reparte_el_gasto_y_ajusta_el_redondeo_en_la_ultima_linea(): void
     {
         $detail = (object) ['lines' => [

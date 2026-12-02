@@ -42,6 +42,9 @@ class DocumentRequest extends FormRequest
             'splits'=>'nullable|array',
             'splits.*.*.code'=>'required',
             'splits.*.*.percentage'=>'required|numeric|gt:0|max:100',
+            'account_splits'=>'nullable|array',
+            'account_splits.*.account'=>'required',
+            'account_splits.*.percentage'=>'required|numeric|gt:0|max:100',
             'lines'=>'nullable|array',
             'items'=>'nullable|array',
         ];
@@ -80,7 +83,8 @@ class DocumentRequest extends FormRequest
     {
         $validator->after(function ($validator) {
             $splits = ExpenseDistribution::normalize($this->input('splits'));
-            foreach (ExpenseDistribution::errors($splits) as $key => $message) {
+            $accounts = ExpenseDistribution::normalizeAccounts($this->input('account_splits'));
+            foreach (ExpenseDistribution::errors($splits, $accounts) as $key => $message) {
                 $validator->errors()->add($key, $message);
             }
 
@@ -88,7 +92,7 @@ class DocumentRequest extends FormRequest
             if ($document && $document->items_status) {
                 $items = ExpenseItems::normalize($this->input('items'));
                 $expense = ExpenseItems::expenseFromInput($this->all());
-                foreach (ExpenseItems::errors($items, $expense, (bool) $splits) as $key => $message) {
+                foreach (ExpenseItems::errors($items, $expense, $splits || $accounts) as $key => $message) {
                     $validator->errors()->add($key, $message);
                 }
             }
@@ -122,6 +126,11 @@ class DocumentRequest extends FormRequest
             'splits.*.*.percentage.numeric'=>'El porcentaje debe ser un número',
             'splits.*.*.percentage.gt'=>'El porcentaje debe ser mayor a 0',
             'splits.*.*.percentage.max'=>'El porcentaje no puede ser mayor a 100',
+            'account_splits.*.account.required'=>'Seleccione el tipo de gasto',
+            'account_splits.*.percentage.required'=>'Ingrese el porcentaje',
+            'account_splits.*.percentage.numeric'=>'El porcentaje debe ser un número',
+            'account_splits.*.percentage.gt'=>'El porcentaje debe ser mayor a 0',
+            'account_splits.*.percentage.max'=>'El porcentaje no puede ser mayor a 100',
         ];
     }
 

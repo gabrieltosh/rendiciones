@@ -12,6 +12,7 @@ class AccountabilityDetailSplit extends Model
         'accountability_detail_id',
         'dimension',
         'code',
+        'account_name',
         'percentage',
     ];
     protected $casts = [

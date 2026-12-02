@@ -90,6 +90,7 @@ const form = ref({
     distribution_rule_four: user?.distribution_rule_four ?? null,
     distribution_rule_five: user?.distribution_rule_five ?? null,
     splits: {},
+    account_splits: [],
     lines: [],
     items: [],
     field: [],

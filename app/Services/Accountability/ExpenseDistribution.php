@@ -28,6 +28,9 @@ class ExpenseDistribution
 {
     public const MAX_LINES = 50;
 
+    /** Dimensión con la que se guarda en accountability_detail_splits el reparto entre cuentas. */
+    public const ACCOUNT_DIMENSION = 0;
+
     /** Columna del documento / línea para cada número de dimensión. */
     public const DIMENSION_FIELDS = [
         1 => 'distribution_rule_one',
@@ -78,11 +81,50 @@ class ExpenseDistribution
     }
 
     /**
+     * Reparto entre cuentas tal como llega del formulario: [{account, percentage}],
+     * donde account es la clave del select ("código" o "código||alias").
+     *
+     * @return array<int, array{key: string, percentage: float}>
+     */
+    public static function normalizeAccounts($accountSplits): array
+    {
+        $rows = [];
+        foreach ((array) $accountSplits as $entry) {
+            $key = trim((string) (is_array($entry) ? ($entry['account'] ?? '') : ''));
+            if ($key !== '') {
+                $rows[] = ['key' => $key, 'percentage' => round((float) ($entry['percentage'] ?? 0), 4)];
+            }
+        }
+
+        // Una sola cuenta al 100 % no es un reparto: el documento usa su cuenta
+        return count($rows) > 1 ? $rows : [];
+    }
+
+    /**
      * Errores del reparto normalizado, por clave del formulario.
      *
+     * @param  array  $accounts  reparto entre cuentas ya normalizado (normalizeAccounts)
      * @return array<string, string>
      */
-    public static function errors(array $splits): array
+    public static function errors(array $splits, array $accounts = []): array
+    {
+        $errors = [];
+        if ($accounts) {
+            $keys = array_column($accounts, 'key');
+            $sum = round(array_sum(array_column($accounts, 'percentage')), 4);
+            if (count($keys) !== count(array_unique($keys))) {
+                $errors['account_splits'] = 'Tipo de gasto: hay una cuenta repetida en el reparto.';
+            } elseif (min(array_column($accounts, 'percentage')) <= 0) {
+                $errors['account_splits'] = 'Tipo de gasto: cada porcentaje debe ser mayor a 0.';
+            } elseif (abs($sum - 100) > 0.01) {
+                $errors['account_splits'] = "Tipo de gasto: el reparto suma {$sum} % y debe sumar 100 %.";
+            }
+        }
+
+        return $errors + self::dimensionErrors($splits, $accounts);
+    }
+
+    private static function dimensionErrors(array $splits, array $accounts): array
     {
         $errors = [];
         foreach ($splits as $dim => $rows) {
@@ -107,7 +149,7 @@ class ExpenseDistribution
             }
         }
 
-        $count = self::lineCount($splits);
+        $count = self::lineCount($splits, $accounts);
         if ($count > self::MAX_LINES) {
             $errors['splits'] = "El reparto genera {$count} líneas; el máximo es ".self::MAX_LINES.'.';
         }
@@ -115,24 +157,34 @@ class ExpenseDistribution
         return $errors;
     }
 
-    public static function lineCount(array $splits): int
+    public static function lineCount(array $splits, array $accounts = []): int
     {
-        return $splits ? array_product(array_map('count', $splits)) : 0;
+        if (! $splits && ! $accounts) {
+            return 0;
+        }
+
+        return ($splits ? array_product(array_map('count', $splits)) : 1) * max(1, count($accounts));
     }
 
     /**
-     * Líneas que resultan de combinar los repartos de todas las dimensiones.
+     * Líneas que resultan de combinar el reparto entre cuentas con los repartos de
+     * todas las dimensiones.
      *
-     * @return array<int, array{combination: string, codes: array<int, string>, percentage: float}>
+     * @param  array  $accounts  reparto entre cuentas ya normalizado (normalizeAccounts)
+     * @return array<int, array{combination: string, account: ?string, codes: array<int, string>, percentage: float}>
      */
-    public static function combinations(array $splits): array
+    public static function combinations(array $splits, array $accounts = []): array
     {
-        $combos = [['codes' => [], 'percentage' => 100.0]];
+        $combos = $accounts
+            ? array_map(fn ($row) => ['account' => $row['key'], 'codes' => [], 'percentage' => $row['percentage']], $accounts)
+            : [['account' => null, 'codes' => [], 'percentage' => 100.0]];
+
         foreach ($splits as $dim => $rows) {
             $next = [];
             foreach ($combos as $combo) {
                 foreach ($rows as $row) {
                     $next[] = [
+                        'account' => $combo['account'],
                         'codes' => $combo['codes'] + [$dim => $row['code']],
                         'percentage' => $combo['percentage'] * $row['percentage'] / 100,
                     ];
@@ -142,18 +194,26 @@ class ExpenseDistribution
         }
 
         return array_map(fn ($combo) => [
-            'combination' => self::combinationKey($combo['codes']),
+            'combination' => self::combinationKey($combo['codes'], $combo['account']),
+            'account' => $combo['account'],
             'codes' => $combo['codes'],
             'percentage' => round($combo['percentage'], 8),
         ], $combos);
     }
 
-    /** "1:CC01|2:CC05": identifica una línea aunque se regenere el reparto. */
-    public static function combinationKey(array $codes): string
+    /**
+     * "0:6110|1:CC01|2:CC05": identifica una línea aunque se regenere el reparto.
+     * El 0 es la cuenta (solo si el gasto se reparte entre cuentas).
+     */
+    public static function combinationKey(array $codes, ?string $account = null): string
     {
         ksort($codes);
+        $parts = array_map(fn ($dim, $code) => "$dim:$code", array_keys($codes), $codes);
+        if ($account !== null) {
+            array_unshift($parts, self::ACCOUNT_DIMENSION.":$account");
+        }
 
-        return implode('|', array_map(fn ($dim, $code) => "$dim:$code", array_keys($codes), $codes));
+        return implode('|', $parts);
     }
 
     /**
@@ -162,43 +222,60 @@ class ExpenseDistribution
      *
      * @param  mixed  $splits  reparto por dimensión, como llega del formulario
      * @param  mixed  $lines  [{combination, account, concept}]: cuenta y glosa propias de cada línea
+     * @param  mixed  $accountSplits  reparto entre cuentas [{account, percentage}], como llega del formulario
      */
-    public static function sync(AccountabilityDetail $detail, $splits, $lines): void
+    public static function sync(AccountabilityDetail $detail, $splits, $lines, $accountSplits = null): void
     {
         AccountabilityDetailSplit::where('accountability_detail_id', $detail->id)->delete();
         AccountabilityDetailLine::where('accountability_detail_id', $detail->id)->delete();
 
         $splits = self::normalize($splits);
-        if (! $splits) {
+        $accounts = self::normalizeAccounts($accountSplits);
+        if (! $splits && ! $accounts) {
             return;
         }
 
-        // Con reparto, los centros de costo salen solo del reparto: los de Datos Contables
-        // no se usan. El documento guarda el primer código de cada dimensión repartida
-        // (lo usan las líneas de impuestos y los listados) y deja vacías las demás.
-        $first = array_fill_keys(self::DIMENSION_FIELDS, null);
-        foreach ($splits as $dim => $rows) {
-            $first[self::DIMENSION_FIELDS[$dim]] = $rows[0]['code'];
-            foreach ($rows as $row) {
-                AccountabilityDetailSplit::create([
-                    'accountability_detail_id' => $detail->id,
-                    'dimension' => $dim,
-                    'code' => $row['code'],
-                    'percentage' => $row['percentage'],
-                ]);
-            }
+        foreach ($accounts as $row) {
+            [$code, $name] = self::resolveAccount($row['key'], $detail);
+            AccountabilityDetailSplit::create([
+                'accountability_detail_id' => $detail->id,
+                'dimension' => self::ACCOUNT_DIMENSION,
+                'code' => $code,
+                'account_name' => $name,
+                'percentage' => $row['percentage'],
+            ]);
         }
-        $detail->fill($first)->save();
+
+        // Con reparto de centros de costo, estos salen solo del reparto: los de Datos
+        // Contables no se usan. El documento guarda el primer código de cada dimensión
+        // repartida (lo usan las líneas de impuestos y los listados) y deja vacías las demás.
+        // Si solo se reparte entre cuentas, las líneas llevan los centros de costo del documento.
+        if ($splits) {
+            $first = array_fill_keys(self::DIMENSION_FIELDS, null);
+            foreach ($splits as $dim => $rows) {
+                $first[self::DIMENSION_FIELDS[$dim]] = $rows[0]['code'];
+                foreach ($rows as $row) {
+                    AccountabilityDetailSplit::create([
+                        'accountability_detail_id' => $detail->id,
+                        'dimension' => $dim,
+                        'code' => $row['code'],
+                        'percentage' => $row['percentage'],
+                    ]);
+                }
+            }
+            $detail->fill($first)->save();
+        }
 
         $overrides = collect(is_array($lines) ? $lines : [])->keyBy('combination');
-        foreach (self::combinations($splits) as $combo) {
+        foreach (self::combinations($splits, $accounts) as $combo) {
             $override = $overrides[$combo['combination']] ?? [];
-            [$account, $accountName] = self::resolveAccount($override['account'] ?? null, $detail);
+            // Con reparto entre cuentas, la cuenta de la línea es la del reparto
+            [$account, $accountName] = self::resolveAccount($combo['account'] ?? ($override['account'] ?? null), $detail);
             $concept = trim((string) ($override['concept'] ?? ''));
 
             $dims = [];
             foreach (self::DIMENSION_FIELDS as $dim => $field) {
-                $dims[$field] = $combo['codes'][$dim] ?? null;
+                $dims[$field] = $splits ? ($combo['codes'][$dim] ?? null) : $detail->{$field};
             }
 
             AccountabilityDetailLine::create(array_merge([
@@ -220,27 +297,42 @@ class ExpenseDistribution
     public static function forForm(AccountabilityDetail $detail, Collection $accounts): array
     {
         $splits = [];
+        $accountSplits = [];
         foreach ($detail->splits as $split) {
+            if ($split->dimension === self::ACCOUNT_DIMENSION) {
+                $accountSplits[] = [
+                    'account' => self::accountKey($accounts, $split->code, $split->account_name),
+                    'percentage' => $split->percentage,
+                ];
+
+                continue;
+            }
             $splits[$split->dimension][] = ['code' => $split->code, 'percentage' => $split->percentage];
         }
 
         // El controlador de edición reemplaza account por la clave del select: se compara con el original.
         $docAccount = $detail->getOriginal('account');
         $docAccountName = $detail->getOriginal('account_name');
-        $lines = $detail->lines->map(function ($line) use ($docAccount, $docAccountName, $accounts) {
-            $own = $line->account !== $docAccount || $line->account_name !== $docAccountName;
+        $lines = $detail->lines->map(function ($line) use ($docAccount, $docAccountName, $accounts, $accountSplits) {
+            // Con reparto entre cuentas la cuenta sale del reparto, no de la línea
+            $own = ! $accountSplits && ($line->account !== $docAccount || $line->account_name !== $docAccountName);
 
             return [
                 'combination' => $line->combination,
                 // null: la línea usa la cuenta del documento (y la sigue si esta cambia)
-                'account' => $own
-                    ? ($accounts->first(fn ($a) => $a->account_code === $line->account && $a->account_name === $line->account_name)?->key ?? $line->account)
-                    : null,
+                'account' => $own ? self::accountKey($accounts, $line->account, $line->account_name) : null,
                 'concept' => $line->concept,
             ];
         })->values()->all();
 
-        return ['splits' => (object) $splits, 'lines' => $lines];
+        return ['splits' => (object) $splits, 'lines' => $lines, 'account_splits' => $accountSplits];
+    }
+
+    /** Clave del select de cuentas ("código" o "código||alias") para una cuenta guardada. */
+    private static function accountKey(Collection $accounts, $code, $name): string
+    {
+        return $accounts->first(fn ($a) => $a->account_code === $code && $a->account_name === $name)?->key
+            ?? ($name ? "$code||$name" : (string) $code);
     }
 
     /**

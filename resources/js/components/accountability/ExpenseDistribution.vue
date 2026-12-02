@@ -109,7 +109,8 @@
                                     </div>
                                     <template v-if="lineFor(combo)">
                                         <div class="form-label q-mt-sm">Tipo de gasto (cuenta)</div>
-                                        <q-select v-model="lineFor(combo).account" class="input-theme" dense outlined
+                                        <div v-if="combo.account" class="text-caption">{{ accountLabel(combo.account) }}</div>
+                                        <q-select v-else v-model="lineFor(combo).account" class="input-theme" dense outlined
                                             :options="filteredAccounts" option-value="key" option-label="label"
                                             emit-value map-options use-input input-debounce="0" clearable
                                             :placeholder="lineFor(combo).account ? '' : documentAccountLabel"
@@ -145,7 +146,11 @@
                                         {{ formatPercentage(combo.percentage) }}
                                     </td>
                                     <td>
-                                        <q-select v-if="lineFor(combo)" v-model="lineFor(combo).account"
+                                        <span v-if="combo.account" class="text-caption">
+                                            {{ accountLabel(combo.account) }}
+                                            ({{ formatPercentage(Number(accountRows.find((r) => r.account === combo.account)?.percentage) || 0) }} %)
+                                        </span>
+                                        <q-select v-else-if="lineFor(combo)" v-model="lineFor(combo).account"
                                             class="input-theme" dense outlined :options="filteredAccounts"
                                             option-value="key" option-label="label" emit-value map-options
                                             use-input input-debounce="0" clearable
@@ -164,6 +169,8 @@
                         </q-markup-table>
                         <div class="text-caption text-grey q-mt-xs">
                             Si deja vacíos el tipo de gasto o el concepto de una línea, se usan los del documento.
+                            Si el gasto se reparte entre varias cuentas (botón + de «Tipo de gasto»), cada línea
+                            lleva la cuenta del reparto.
                             El IVA y las retenciones se calculan sobre el total de la factura.
                         </div>
                     </div>
@@ -259,10 +266,18 @@ function formatPercentage(value) {
     return Number(value.toFixed(4)).toLocaleString("es-BO", { maximumFractionDigits: 4 });
 }
 
+// Reparto entre cuentas del campo Tipo de gasto (igual que normalizeAccounts en el backend)
+const accountRows = computed(() => {
+    const rows = (props.form.account_splits || []).filter((row) => row.account);
+    return rows.length > 1 ? rows : [];
+});
+
 // Misma combinación que ExpenseDistribution::combinations en el backend
 const combinations = computed(() => {
-    let list = [{ codes: {}, percentage: 100 }];
-    let split = false;
+    let list = accountRows.value.length
+        ? accountRows.value.map((row) => ({ account: row.account, codes: {}, percentage: Number(row.percentage) || 0 }))
+        : [{ account: null, codes: {}, percentage: 100 }];
+    let split = accountRows.value.length > 0;
     DIMENSIONS.forEach((dim) => {
         const rows = (props.form.splits[dim] || []).filter((row) => row.code);
         if (rows.length === 0) return;
@@ -271,6 +286,7 @@ const combinations = computed(() => {
         list.forEach((combo) =>
             rows.forEach((row) =>
                 next.push({
+                    account: combo.account,
                     codes: { ...combo.codes, [dim]: row.code },
                     percentage: (combo.percentage * (Number(row.percentage) || 0)) / 100,
                 })
@@ -281,12 +297,18 @@ const combinations = computed(() => {
     if (!split) return [];
     return list.map((combo) => ({
         ...combo,
-        combination: Object.keys(combo.codes)
-            .sort()
-            .map((dim) => `${dim}:${combo.codes[dim]}`)
-            .join("|"),
+        combination: [
+            ...(combo.account ? [`0:${combo.account}`] : []),
+            ...Object.keys(combo.codes)
+                .sort()
+                .map((dim) => `${dim}:${combo.codes[dim]}`),
+        ].join("|"),
     }));
 });
+
+function accountLabel(key) {
+    return props.accounts.find((a) => a.key === key)?.label ?? key;
+}
 
 // Al cambiar el reparto se regeneran las líneas, conservando cuenta y glosa de las
 // combinaciones que siguen existiendo
